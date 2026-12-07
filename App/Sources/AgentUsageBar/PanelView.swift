@@ -103,7 +103,7 @@ struct ProviderSwitcher: View {
             ForEach(store.tabProviders) { p in
                 let on = p.id == selected
                 let pct = p.sessionPercent(now: store.now)   // same number as the menu bar
-                let hot = (p.maxPercent(now: store.now) ?? 0) >= 0.9   // red if any limit is nearly full
+                let hot = p.isAlarming(now: store.now)   // red: session >= 90% or weekly used up (same rule as the menu bar)
                 Button { store.selectedId = p.id } label: {
                     HStack(spacing: 5) {
                         ProviderIcon.image(for: p.id, fallback: "sparkles").frame(width: 14, height: 14)

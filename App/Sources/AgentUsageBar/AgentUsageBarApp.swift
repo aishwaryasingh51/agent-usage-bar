@@ -245,12 +245,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 struct LabelItem: Equatable {
     let id: String
     let percent: Double?   // nil = unknown
-    var alarming: Bool { (percent ?? 0) >= 0.9 }
+    var red: Bool = false   // from Provider.isAlarming: session >= 90% or weekly used up
+    var alarming: Bool { red }
 
     static func items(for providers: [Provider], now: Date) -> [LabelItem] {
         let ready = providers.filter { $0.ready != false }
         if ready.isEmpty { return providers.first.map { [LabelItem(id: $0.id, percent: nil)] } ?? [] }
-        return ready.map { LabelItem(id: $0.id, percent: $0.sessionPercent(now: now)) }
+        return ready.map { LabelItem(id: $0.id, percent: $0.sessionPercent(now: now), red: $0.isAlarming(now: now)) }
     }
 
     static func selfTest() -> [String] {

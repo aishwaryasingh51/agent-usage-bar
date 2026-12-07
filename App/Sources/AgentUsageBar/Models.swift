@@ -110,18 +110,29 @@ struct Provider: Decodable, Identifiable {
         windows(now: now).map { $0.1 }.max() ?? groupedWindows(now: now).flatMap { $0.windows }.map { $0.1 }.max()
     }
 
+    /// Windows the menu bar and tab look at: headline ones, or the grouped ones when no headline is left.
+    private func scoredWindows(now: Date) -> [(LimitWindow, Double)] {
+        let ws = windows(now: now)
+        return ws.isEmpty ? groupedWindows(now: now).flatMap { $0.windows } : ws
+    }
+    private static func isSession(_ w: LimitWindow) -> Bool {
+        let t = ((w.title ?? "") + " " + (w.label ?? "")).lowercased()
+        return t.contains("session") || t.contains("5-hour") || t.contains("5 hour") || t.contains("five hour") || t.contains("five-hour")
+    }
+
     /// Menu bar value: the 5-hour session window. Picks the limit whose title/label says
     /// session / 5-hour / five hour; otherwise the shortest window (soonest reset).
     func sessionPercent(now: Date) -> Double? {
-        // Headline windows first; when none are left (hidden or never there) the grouped ones.
-        var ws = windows(now: now)
-        if ws.isEmpty { ws = groupedWindows(now: now).flatMap { $0.windows } }
-        func isSession(_ w: LimitWindow) -> Bool {
-            let t = ((w.title ?? "") + " " + (w.label ?? "")).lowercased()
-            return t.contains("session") || t.contains("5-hour") || t.contains("5 hour") || t.contains("five hour") || t.contains("five-hour")
-        }
-        if let m = ws.first(where: { isSession($0.0) }) { return m.1 }
+        let ws = scoredWindows(now: now)
+        if let m = ws.first(where: { Provider.isSession($0.0) }) { return m.1 }
         return ws.min { ($0.0.resetDate ?? .distantFuture) < ($1.0.resetDate ?? .distantFuture) }?.1
+    }
+
+    /// Red rule, shared by the menu bar and the popover tab: the session is at 90% or more,
+    /// or any other headline limit (weekly etc.) is completely used up (100%).
+    func isAlarming(now: Date) -> Bool {
+        if (sessionPercent(now: now) ?? 0) >= 0.9 { return true }
+        return scoredWindows(now: now).contains { !Provider.isSession($0.0) && $0.1 >= 1.0 }
     }
 
     /// Top-4 models by total tokens.
@@ -207,6 +218,10 @@ struct Provider: Decodable, Identifiable {
             ("only grouped falls back", #"[{"label":"Session (5-hour)","title":"Session","group":"G","percent":0.5,"resetsAt":"\#(far)"}]"#, 0.5),
         ]
         var fails = groupSelfTest()
+        for (name, sess, week, want) in [("session 95 week 40", 0.95, 0.4, true), ("session 50 week 95", 0.5, 0.95, false), ("session 50 week used up", 0.5, 1.0, true), ("session 89 week 99", 0.89, 0.99, false)] {
+            let j = #"[{"label":"Session (5-hour)","title":"Session","percent":\#(sess),"resetsAt":"\#(far)"},{"label":"Weekly (7-day)","title":"Weekly","percent":\#(week),"resetsAt":"\#(far)"}]"#
+            if prov(j)?.isAlarming(now: Date()) != want { fails.append("red \(name): want \(want)") }
+        }
         fails += cases.compactMap { name, json, want in
             let got = prov(json)?.sessionPercent(now: Date())
             return got == want ? nil : "session \(name): got \(String(describing: got)), want \(String(describing: want))"
