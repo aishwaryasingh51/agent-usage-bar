@@ -102,7 +102,8 @@ struct ProviderSwitcher: View {
         HStack(spacing: 6) {
             ForEach(store.tabProviders) { p in
                 let on = p.id == selected
-                let pct = p.maxPercent(now: store.now)
+                let pct = p.sessionPercent(now: store.now)   // same number as the menu bar
+                let hot = (p.maxPercent(now: store.now) ?? 0) >= 0.9   // red if any limit is nearly full
                 Button { store.selectedId = p.id } label: {
                     HStack(spacing: 5) {
                         ProviderIcon.image(for: p.id, fallback: "sparkles").frame(width: 14, height: 14)
@@ -110,7 +111,7 @@ struct ProviderSwitcher: View {
                             Text("–").font(.subheadline).foregroundStyle(.secondary)
                         } else if let pct {
                             Text("\(Int((pct * 100).rounded()))%").font(.subheadline.monospacedDigit())
-                                .foregroundStyle(pct >= 0.9 ? Color.red : (on ? Color.primary : Color.secondary))
+                                .foregroundStyle(hot ? Color.red : (on ? Color.primary : Color.secondary))
                         }
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
