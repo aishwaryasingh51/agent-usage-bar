@@ -176,7 +176,7 @@ def main():
     limits, tier, status, auth_help, fetched = [], "", "", "", 0
     retry = False
     if not oauth or not oauth.get("accessToken"):
-        status, auth_help = "Not signed in", "Run `claude` and sign in to see your usage limits."
+        status, auth_help = "Not signed in", "Run claude and sign in to see your usage limits."
     else:
         tier = str(oauth.get("subscriptionType") or "")
         try:
@@ -191,7 +191,7 @@ def main():
                     limits.append(w)
         except urllib.error.HTTPError as ex:
             if ex.code in (401, 403):
-                status, auth_help = "Sign-in expired", "Open `claude` once to renew your sign-in, then refresh."
+                status, auth_help = "Sign-in expired", "Open claude once to renew your sign-in, then refresh."
             else:
                 status, auth_help = "Limits unavailable", f"Anthropic returned HTTP {ex.code}; will retry."
                 retry = True

@@ -34,8 +34,7 @@ sys.dont_write_bytecode = True
 
 AGENT_ID = "agy"
 AGENT_NAME = "Antigravity"
-AUTH_HELP = "Run `agy` to sign in, or sign in to Antigravity in omp, pi, or opencode."
-SOURCE_NAMES = {"agy": "`agy`", "omp": "omp", "pi": "pi", "opencode": "opencode"}
+SOURCE_NAMES = {"agy": "agy", "omp": "omp", "pi": "pi", "opencode": "opencode"}
 DEFAULT_CLOUD_CODE_URL = "https://daily-cloudcode-pa.googleapis.com"
 LIMITS_CACHE_TTL_MS = 120_000
 
@@ -925,17 +924,11 @@ def kept_tier(entry):
   return str(cache.data.get("tierLabel") or "") if cache else ""
 
 
-def lapsed_help(entry, kept):
+def lapsed_help(entry):
   name = SOURCE_NAMES[entry["source"]]
-  shown = " — showing the last known limits." if kept else "."
   if entry["refresh"]:
-    return f"The Antigravity access token {name} keeps has lapsed{shown} Start {name} to refresh it; signing in again is not needed."
-  return f"The Antigravity sign-in {name} keeps expired{shown} Start {name} to sign in again."
-
-
-def refused_help(entry):
-  name = SOURCE_NAMES[entry["source"]]
-  return f"Google refused the Antigravity sign-in {name} keeps. Start {name} to sign in again."
+    return f"Open {name} to refresh its expired token (no sign-in needed)."
+  return f"Open {name} to sign in again."
 
 
 def collect_limits(entries, force):
@@ -1020,7 +1013,7 @@ def collect_limits(entries, force):
     result.update(usageStatusText="Sign-in expired", authHelpText=EXPIRED_HELP)
     return result
 
-  result.update(usageStatusText="Limits paused" if lead["refresh"] else "Sign-in expired", authHelpText=lapsed_help(lead, result["limits"]))
+  result.update(usageStatusText="Limits paused" if lead["refresh"] else "Sign-in expired", authHelpText=lapsed_help(lead))
   return result
 
 

@@ -161,13 +161,8 @@ struct ProviderSection: View {
                 if showGear { GearButton(size: 24, radius: 7) { store.showingSettings = true } }
             }
 
-            if provider.ready == false {
-                Note(text: notReadyText, tint: .secondary)
-            } else if let status = provider.usageStatusText, !status.isEmpty {
-                Note(text: [status, provider.authHelpText ?? ""].filter { !$0.isEmpty }.joined(separator: " — "), tint: .red)
-            }
-            if provider.limitsStale == true, !(provider.limits ?? []).isEmpty {
-                Note(text: "Showing the last known limits; couldn't refresh just now.", tint: .orange)
+            if let banner = Provider.banner(provider, notReady: notReadyText) {
+                Note(text: banner.text, tint: banner.tint == .red ? .red : banner.tint == .orange ? .orange : .secondary)
             }
 
             if let b = provider.balance, let remaining = b.remaining {

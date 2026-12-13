@@ -177,18 +177,55 @@ struct Provider: Decodable, Identifiable {
         fails += demoShiftSelfTest()
         fails += LabelItem.selfTest()
         fails += expiredSelfTest()
+        fails += bannerSelfTest()
         fails += Visibility.selfTest()
         fails += Projection.selfTest()
         fails += Updater.selfTest()
         return fails
     }
 
-    static let selfTestCount = 8 + 12 + 5 + 3 + 6 + 3 + 3 + Visibility.selfTestCount + Projection.selfTestCount + Updater.selfTestCount
+    static let selfTestCount = 8 + 12 + 5 + 3 + 6 + 3 + 3 + 5 + Visibility.selfTestCount + Projection.selfTestCount + Updater.selfTestCount
 
     /// Not ready because the sign-in expired (user has the plan): kept as a popover tab, never in the bar label.
     var signInExpired: Bool {
         guard ready == false else { return false }
         return [authHelpText, usageStatusText].contains { $0?.localizedCaseInsensitiveContains("expired") == true }
+    }
+
+    enum BannerTint { case secondary, orange, red }
+
+    /// The single status banner for a provider panel: (text, tint), or nil when nothing needs saying.
+    /// Pure so the selftest can reach it. `notReady` is the fallback text when ready == false.
+    static func banner(_ p: Provider, notReady: String) -> (text: String, tint: BannerTint)? {
+        if p.ready == false { return (notReady, .secondary) }
+        let hasLimits = !(p.limits ?? []).isEmpty
+        let stale = p.limitsStale == true && hasLimits
+        if let status = p.usageStatusText, !status.isEmpty {
+            var text = [status, p.authHelpText ?? ""].filter { !$0.isEmpty }.joined(separator: " — ")
+            if stale { text += " Showing last known limits." }
+            return (text, status == "Limits paused" || p.retryAdvised == true ? .orange : .red)
+        }
+        if stale { return ("Showing the last known limits; couldn't refresh just now.", .orange) }
+        return nil
+    }
+
+    private static func bannerSelfTest() -> [String] {
+        func p(_ json: String) -> Provider {
+            try! JSONDecoder().decode(Provider.self, from: Data(json.utf8))
+        }
+        let lim = #""limits":[{"label":"Session (5-hour)","title":"Session","percent":0.1}]"#
+        var fails: [String] = []
+        let paused = Provider.banner(p(#"{"id":"agy","ready":true,"usageStatusText":"Limits paused","authHelpText":"Open agy to refresh its expired token (no sign-in needed).","limitsStale":true,\#(lim)}"#), notReady: "")
+        if paused?.tint != .orange || paused?.text.components(separatedBy: "ast known").count != 2 { fails.append("banner: paused+stale should be orange with one 'last known'") }
+        let err = Provider.banner(p(#"{"id":"claude","ready":true,"usageStatusText":"Sign-in expired","authHelpText":"Open claude."}"#), notReady: "")
+        if err?.tint != .red { fails.append("banner: non-paused error should be red") }
+        let retry = Provider.banner(p(#"{"id":"claude","ready":true,"usageStatusText":"Limits unavailable","retryAdvised":true}"#), notReady: "")
+        if retry?.tint != .orange { fails.append("banner: retryAdvised should be orange") }
+        let stale = Provider.banner(p(#"{"id":"x","ready":true,"limitsStale":true,\#(lim)}"#), notReady: "")
+        if stale?.tint != .orange || stale?.text != "Showing the last known limits; couldn't refresh just now." { fails.append("banner: stale-only note wrong") }
+        let nr = Provider.banner(p(#"{"id":"x","ready":false}"#), notReady: "nope")
+        if nr?.tint != .secondary || nr?.text != "nope" { fails.append("banner: not ready should be secondary") }
+        return fails
     }
 
     private static func expiredSelfTest() -> [String] {
