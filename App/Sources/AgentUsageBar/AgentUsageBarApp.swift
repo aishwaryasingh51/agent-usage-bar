@@ -352,6 +352,7 @@ enum ProviderIcon {
 enum Snapshot {
     static func write(dir: String) {
         let store = Store()
+        if Store.demo, ProcessInfo.processInfo.environment["AGENT_USAGE_SNAPSHOT_STALE"] == "1" { store.applyStaleDemo() }
         let updater = UpdateManager()   // --fake-latest vX.Y.Z stubs the "update available" state
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
             for p in [nil] + store.readyProviders.map({ Optional($0.id) }) {

@@ -177,6 +177,26 @@ final class Store: ObservableObject {
         return Projection.compute(percent: percent, reset: r, now: now, samples: samples)
     }
 
+    /// Snapshot aid only (`AGENT_USAGE_SNAPSHOT_STALE=1` with --demo): fakes the stale states so they can be rendered.
+    func applyStaleDemo() {
+        let iso = ISO8601DateFormatter()
+        let past = iso.string(from: Date().addingTimeInterval(-3600))
+        providers = providers.map { p in
+            var p = p
+            if p.id == "claude" {   // failed run, session already rolled over, data from 3 days ago
+                p.refreshFailed = true
+                p.dataAsOf = Date().addingTimeInterval(-3 * 86400)
+                if let i = p.limits?.firstIndex(where: { ($0.title ?? "").lowercased().contains("session") && !$0.isGrouped }) { p.limits?[i].resetsAt = past }
+            } else {   // stale by age only, with a status
+                p.usageStatusText = "Limits paused"
+                p.authHelpText = "Open agy to refresh its expired token (no sign-in needed)."
+                p.dataAsOf = Date().addingTimeInterval(-50 * 60)
+                if let i = p.limits?.firstIndex(where: { ($0.title ?? "").lowercased().contains("week") && !$0.isGrouped }) { p.limits?[i].resetsAt = past }
+            }
+            return p
+        }
+    }
+
     // MARK: Collectors
 
     /// Bundled collectors plus any in ~/.config/agent-usage-bar/collectors.

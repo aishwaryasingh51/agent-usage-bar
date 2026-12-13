@@ -105,6 +105,23 @@ struct Provider: Decodable, Identifiable {
         let stale = isStale(now: now)
         return (limits ?? []).filter { !$0.isGrouped }.compactMap { w in w.effectivePercent(now: now, stale: stale).map { (w, $0) } }
     }
+    /// Panel rows: like `windows`, but a stale rolled-over window stays as an unknown (nil) row instead of vanishing.
+    func panelRows(now: Date) -> [(LimitWindow, Double?)] {
+        let stale = isStale(now: now)
+        return (limits ?? []).filter { !$0.isGrouped }.compactMap { w in Provider.row(w, now: now, stale: stale) }
+    }
+    func panelGroups(now: Date) -> [(name: String, windows: [(LimitWindow, Double?)])] {
+        let stale = isStale(now: now)
+        var order: [String] = []
+        for w in limits ?? [] where w.isGrouped && !order.contains(w.group!) { order.append(w.group!) }
+        return order.map { name in
+            (name: name, windows: (limits ?? []).filter { $0.group == name }.compactMap { w in Provider.row(w, now: now, stale: stale) })
+        }.filter { !$0.windows.isEmpty }
+    }
+    private static func row(_ w: LimitWindow, now: Date, stale: Bool) -> (LimitWindow, Double?)? {
+        guard let p = w.percent, p >= 0 else { return nil }
+        return (w, w.effectivePercent(now: now, stale: stale))
+    }
     /// Secondary pools in first-seen order, each with its meters (empty groups omitted).
     func groupedWindows(now: Date) -> [(name: String, windows: [(LimitWindow, Double)])] {
         let stale = isStale(now: now)
@@ -207,7 +224,7 @@ struct Provider: Decodable, Identifiable {
         return fails
     }
 
-    static let selfTestCount = 8 + 12 + 5 + 3 + 6 + 3 + 3 + 5 + 6 + Visibility.selfTestCount + Projection.selfTestCount + Updater.selfTestCount
+    static let selfTestCount = 8 + 12 + 5 + 3 + 6 + 3 + 3 + 5 + 14 + Visibility.selfTestCount + Projection.selfTestCount + Updater.selfTestCount
 
     /// Not ready because the sign-in expired (user has the plan): kept as a popover tab, never in the bar label.
     var signInExpired: Bool {
@@ -223,20 +240,28 @@ struct Provider: Decodable, Identifiable {
         if p.ready == false { return (notReady, .secondary) }
         let hasLimits = !(p.limits ?? []).isEmpty
         let stale = p.limitsStale == true && hasLimits
-        let note = p.isStale(now: now) ? p.dataAsOf.map { "Couldn't refresh — showing data from \(timeFmt.string(from: $0))." } : nil
+        let failed = p.refreshFailed == true
+        let couldnt = "Couldn't refresh" + (p.dataAsOf.map { " — showing data from \(timeText($0, now: now))." } ?? ".")
+        if failed { return (couldnt, .orange) }
+        let aged = p.isStale(now: now)
         if let status = p.usageStatusText, !status.isEmpty {
             var text = [status, p.authHelpText ?? ""].filter { !$0.isEmpty }.joined(separator: " — ")
-            if let note { text += " " + note } else if stale { text += " Showing last known limits." }
+            if aged, let t = p.dataAsOf { text += " Last updated \(timeText(t, now: now))." }
+            else if stale { text += " Showing last known limits." }
             return (text, status == "Limits paused" || p.retryAdvised == true ? .orange : .red)
         }
-        if let note { return (note, .orange) }
+        if aged { return (couldnt, .orange) }
         if stale { return ("Showing the last known limits; couldn't refresh just now.", .orange) }
         return nil
     }
 
-    private static let timeFmt: DateFormatter = {
-        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
-    }()
+    /// "HH:mm" for today, "EEE HH:mm" otherwise (local time).
+    static func timeText(_ d: Date, now: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "HH:mm" : "EEE HH:mm"
+        return f.string(from: d)
+    }
 
     private static func staleSelfTest() -> [String] {
         func p(_ reset: String, failed: Bool = false, ageMin: Double = 5) -> Provider {
@@ -253,8 +278,32 @@ struct Provider: Decodable, Identifiable {
         if p(past, failed: true).sessionPercent(now: now) != nil { fails.append("stale: failed run + rolled over should be unknown") }
         if p(past).sessionPercent(now: now) != 0 { fails.append("stale: fresh rolled-over should stay 0") }
         let t = p(future, failed: true, ageMin: 90)
-        let want = "Couldn't refresh — showing data from \(timeFmt.string(from: t.dataAsOf!))."
+        let want = "Couldn't refresh — showing data from \(timeText(t.dataAsOf!, now: now))."
         if banner(t, notReady: "", now: now)?.text != want || banner(t, notReady: "", now: now)?.tint != .orange { fails.append("stale: banner text") }
+        // Panel rows: stale rolled-over window stays as an unknown row; fresh one shows 0.
+        let rs = p(past, ageMin: 120).panelRows(now: now)
+        if rs.count != 2 || rs[0].1 != nil || rs[1].1 != 0.6 { fails.append("stale: rolled-over row should stay with nil percent") }
+        let rf = p(past).panelRows(now: now)
+        if rf.count != 2 || rf[0].1 != 0 { fails.append("stale: fresh rolled-over row should be 0") }
+        if p(past, ageMin: 120).windows(now: now).count != 1 { fails.append("stale: windows() should still skip unknown") }
+        // Banner rules with a status present.
+        func ps(_ status: String, failed: Bool, ageMin: Double, asOf: Bool = true) -> Provider {
+            var v = try! JSONDecoder().decode(Provider.self, from: Data(#"{"id":"agy","ready":true,"usageStatusText":"\#(status)","authHelpText":"Open agy.","limits":[{"label":"Session","title":"Session","percent":0.4}]}"#.utf8))
+            v.refreshFailed = failed
+            v.dataAsOf = asOf ? now.addingTimeInterval(-ageMin * 60) : nil
+            return v
+        }
+        let hm = timeText(now.addingTimeInterval(-3600), now: now)
+        let b1 = banner(ps("Limits paused", failed: true, ageMin: 60), notReady: "", now: now)
+        if b1?.text != "Couldn't refresh — showing data from \(hm)." || b1?.tint != .orange { fails.append("banner: failed ignores status") }
+        let b2 = banner(ps("Limits paused", failed: false, ageMin: 60), notReady: "", now: now)
+        if b2?.text != "Limits paused — Open agy. Last updated \(hm)." || b2?.tint != .orange { fails.append("banner: aged+status appends Last updated") }
+        let b3 = banner(ps("Sign-in expired", failed: false, ageMin: 60), notReady: "", now: now)
+        if b3?.tint != .red || b3?.text.contains("Couldn't") == true { fails.append("banner: aged+error status stays red") }
+        let b4 = banner(ps("Limits paused", failed: true, ageMin: 0, asOf: false), notReady: "", now: now)
+        if b4?.text != "Couldn't refresh." { fails.append("banner: nil dataAsOf") }
+        let old = now.addingTimeInterval(-3 * 86400)
+        if timeText(old, now: now).count != 9 || timeText(now, now: now).count != 5 { fails.append("banner: time format today vs other day") }
         if banner(p(future), notReady: "", now: now) != nil { fails.append("stale: fresh data should have no banner") }
         return fails
     }

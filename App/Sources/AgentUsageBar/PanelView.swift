@@ -186,18 +186,18 @@ struct ProviderSection: View {
                 }
             }
 
-            let mainWindows = provider.windows(now: now)
+            let mainWindows = provider.panelRows(now: now)
             if let heading = provider.mainPoolHeading, !mainWindows.isEmpty {
                 Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 2)
             }
             ForEach(mainWindows, id: \.0.id) { w, pct in
-                LimitRow(window: w, percent: pct, now: now, projection: store.projection(provider: provider.id, window: w, percent: pct, now: now))
+                LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) })
             }
-            ForEach(provider.groupedWindows(now: now), id: \.name) { group in
+            ForEach(provider.panelGroups(now: now), id: \.name) { group in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(group.name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 2)
                     ForEach(group.windows, id: \.0.id) { w, pct in
-                        LimitRow(window: w, percent: pct, now: now, projection: store.projection(provider: provider.id, window: w, percent: pct, now: now))
+                        LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) })
                     }
                 }
             }
@@ -248,23 +248,29 @@ struct ProviderSection: View {
 
 struct LimitRow: View {
     let window: LimitWindow
-    let percent: Double
+    let percent: Double?   // nil: stale and rolled over, unknown
     let now: Date
     /// Weekly pace, when this bar has one; drawn inside the meter and on the reset row (no extra height).
     var projection: Projection.Result?
 
     var body: some View {
-        let alarming = percent >= 0.9
+        let alarming = (percent ?? 0) >= 0.9
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(window.displayTitle).font(.subheadline)
                 Spacer()
-                Text("\(Int((percent * 100).rounded()))%")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(alarming ? Color.red : Color.primary)
+                if let percent {
+                    Text("\(Int((percent * 100).rounded()))%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(alarming ? Color.red : Color.primary)
+                } else {
+                    Text("–").font(.subheadline).foregroundStyle(.secondary)
+                }
             }
-            Meter(value: min(1, percent), alarming: alarming, projected: projection?.projected)
-            if let r = window.resetDate, r > now {
+            Meter(value: min(1, percent ?? 0), alarming: alarming, projected: percent == nil ? nil : projection?.projected)
+            if percent == nil {
+                EmptyView()
+            } else if let r = window.resetDate, r > now {
                 HStack {
                     Text("Resets in " + Fmt.duration(r.timeIntervalSince(now)))
                         .font(.caption).foregroundStyle(.secondary)
