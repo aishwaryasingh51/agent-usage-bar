@@ -112,6 +112,8 @@ struct ProviderSwitcher: View {
                         } else if let pct {
                             Text("\(Int((pct * 100).rounded()))%").font(.subheadline.monospacedDigit())
                                 .foregroundStyle(hot ? Color.red : (on ? Color.primary : Color.secondary))
+                        } else if p.isStale(now: store.now) {
+                            Text("–").font(.subheadline).foregroundStyle(.secondary)   // stale and already reset: unknown
                         }
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 6)
@@ -161,7 +163,7 @@ struct ProviderSection: View {
                 if showGear { GearButton(size: 24, radius: 7) { store.showingSettings = true } }
             }
 
-            if let banner = Provider.banner(provider, notReady: notReadyText) {
+            if let banner = Provider.banner(provider, notReady: notReadyText, now: store.now) {
                 Note(text: banner.text, tint: banner.tint == .red ? .red : banner.tint == .orange ? .orange : .secondary)
             }
 

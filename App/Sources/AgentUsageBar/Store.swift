@@ -53,6 +53,8 @@ final class Store: ObservableObject {
         return state.appendingPathComponent("agent-usage-bar/usage")
     }()
 
+    /// Provider ids whose latest collector run failed (non-zero exit, crash, timeout or could not launch).
+    private var failedRuns: Set<String> = []
     private var lastSignature = ""
     private var pollTimer: Timer?
     private var clockTimer: Timer?
@@ -133,6 +135,11 @@ final class Store: ObservableObject {
             guard let data = try? Data(contentsOf: f), var p = try? JSONDecoder().decode(Provider.self, from: data) else { continue }
             if p.id.isEmpty { p.id = f.deletingPathExtension().lastPathComponent }
             if Self.demo { p.shiftForDemo(now: Date()) }
+            else {
+                p.refreshFailed = failedRuns.contains(p.id)
+                // When the data was last written: the collector's own updatedAt, else the file's mtime.
+                p.dataAsOf = Dates.parse(p.updatedAt) ?? (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            }
             out.append(p)
         }
         // Claude first, then alphabetical.
@@ -194,10 +201,16 @@ final class Store: ObservableObject {
         else if (topPercent ?? 0) >= 0.9 { args.append("--limits-only") }
         let runArgs = args
         Task.detached {
-            await withTaskGroup(of: Void.self) { g in
-                for s in scripts { g.addTask { Store.run(s, runArgs) } }
+            let results = await withTaskGroup(of: (String, Bool).self) { g in
+                for s in scripts {
+                    g.addTask { (String(s.lastPathComponent.dropFirst("agent-usage-".count)), Store.run(s, runArgs)) }
+                }
+                var r: [(String, Bool)] = []
+                for await x in g { r.append(x) }
+                return r
             }
             await MainActor.run {
+                for (id, ok) in results { if ok { self.failedRuns.remove(id) } else { self.failedRuns.insert(id) } }
                 self.refreshing = false
                 self.lastSignature = ""
                 self.reload()
@@ -205,7 +218,8 @@ final class Store: ObservableObject {
         }
     }
 
-    nonisolated static func run(_ script: URL, _ args: [String]) {
+    /// True when the collector ran and exited 0.
+    nonisolated static func run(_ script: URL, _ args: [String]) -> Bool {
         let p = Process()
         p.executableURL = script
         p.arguments = args
@@ -214,12 +228,13 @@ final class Store: ObservableObject {
         p.environment = env
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return }
+        do { try p.run() } catch { return false }
         // Kill a hung collector after 90s.
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: killer)
         p.waitUntilExit()
         killer.cancel()
+        return p.terminationReason == .exit && p.terminationStatus == 0
     }
 
     /// Run on open, then every 15 min (3 min when any window is >= 90%).
