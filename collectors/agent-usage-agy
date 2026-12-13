@@ -21,7 +21,6 @@ import math
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time
@@ -31,6 +30,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+
+# Homebrew's python can lose its sqlite dylib after an upgrade. Retry once under the system python.
+try:
+  import sqlite3
+except ImportError as _err:
+  _sys_py = "/usr/bin/python3"
+  if (os.environ.get("AGENT_USAGE_SQLITE_RETRY") != "1" and os.path.realpath(sys.executable) != os.path.realpath(_sys_py)
+      and os.path.exists(_sys_py)):
+    os.environ["AGENT_USAGE_SQLITE_RETRY"] = "1"
+    os.execv(_sys_py, [_sys_py] + sys.argv)
+  sys.stderr.write("agent-usage-agy: python3 has no working sqlite3 (%s); install a Python with sqlite or use /usr/bin/python3\n" % _err)
+  sys.exit(1)
 
 AGENT_ID = "agy"
 AGENT_NAME = "Antigravity"
