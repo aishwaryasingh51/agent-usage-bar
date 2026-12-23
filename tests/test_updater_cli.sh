@@ -53,6 +53,14 @@ check "update-check: reports a latest tag" 'echo "$out" | grep -Eq "^latest: v[0
 out="$("$TB" --update-check --fake-version 0.2.1 2>&1)"
 check "update-check with --fake-version 0.2.1: newer yes" 'echo "$out" | grep -q "newer: yes"'
 
+# --- git follows a moved repository (network; a long-renamed public repo) with the updater's hermetic settings,
+# and origin keeps the old URL, so the checkout guard still matches an existing checkout.
+mgit() { env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null -c credential.helper= -c protocol.allow=never -c protocol.https.allow=always "$@"; }
+OLD=https://github.com/zeit/ms.git
+check "moved repo: clone through the redirect" 'mgit clone --quiet -- "$OLD" "$W/moved"'
+check "moved repo: fetch in the existing checkout" 'mgit -C "$W/moved" fetch --quiet --tags --force origin'
+check "moved repo: origin still the old URL" '[ "$(mgit -C "$W/moved" config --get remote.origin.url)" = "$OLD" ]'
+
 # --- dry-run with a hostile global git setup: must pass twice in a row
 H="$W/home"; mkdir -p "$H/hooks"
 cat >"$H/hooks/post-checkout" <<'EOF'

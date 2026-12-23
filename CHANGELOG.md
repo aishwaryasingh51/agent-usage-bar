@@ -3,6 +3,11 @@
 All notable changes to Agent Usage Bar are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.4] - 2026-12-23
+
+### Fixed
+- Updates keep working if the project moves to another GitHub account.
+
 ## [0.3.3] - 2026-12-14
 
 ### Added

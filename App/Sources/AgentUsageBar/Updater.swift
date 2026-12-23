@@ -64,6 +64,21 @@ enum UpdateTag {
         let tag = String(comps[5])
         return isValid(tag) ? tag : nil
     }
+
+    /// The new slug when a /releases/latest `Location` says the same repo now lives under another account:
+    /// exactly https://github.com/<owner>/<repo>/releases/latest, where <repo> is the configured repo and
+    /// <owner> differs from the configured one. Compared as raw text, so userinfo, ports, queries, fragments,
+    /// percent-encoding and relative paths are all refused.
+    static func movedSlug(_ loc: String, slug: String) -> String? {
+        let prefix = "https://github.com/"
+        guard isValidSlug(slug), loc.hasPrefix(prefix) else { return nil }
+        let parts = loc.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[2] == "releases", parts[3] == "latest" else { return nil }
+        let old = slug.split(separator: "/").map(String.init)
+        let new = "\(parts[0])/\(parts[1])"
+        guard isValidSlug(new), parts[1].lowercased() == old[1].lowercased(), parts[0].lowercased() != old[0].lowercased() else { return nil }
+        return new
+    }
 }
 
 enum CheckoutGuard {
@@ -265,7 +280,7 @@ enum Shell {
 enum Updater {
     static let defaultSlug = "aishwaryasingh51/agent-usage-bar"
     static let selfTestCount = versionCases.count + tagCases.count + locationCases.count + remoteCases.count + refusalCases.count + slugCases.count
-        + backupCases.count + 4
+        + backupCases.count + movedCases.count + latestCases.count + 4
 
     static func arg(_ name: String) -> String? {
         let a = CommandLine.arguments
@@ -300,26 +315,43 @@ enum Updater {
         }
     }
 
+    /// The status and `Location` of one request, redirect not followed.
+    typealias Head = @Sendable (URL) async throws -> (status: Int, location: String?)
+
     /// HTTPS HEAD to /releases/latest without following the redirect; the tag is in the Location header.
     /// Deliberately not api.github.com (rate limits).
     static func fetchLatestTag(slug: String) async throws -> String {
-        guard UpdateTag.isValidSlug(slug), let url = URL(string: "https://github.com/\(slug)/releases/latest") else {
-            throw UpdateError("Invalid update repository name.")
-        }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        req.httpMethod = "HEAD"
-        req.setValue("AgentUsageBar/\(appVersion)", forHTTPHeaderField: "User-Agent")
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (_, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw UpdateError("Unexpected response from GitHub.") }
-        guard [301, 302, 303, 307, 308].contains(http.statusCode) else {
-            throw UpdateError(http.statusCode == 404 ? "No releases published yet." : "GitHub answered HTTP \(http.statusCode).")
+        return try await latestTag(slug: slug) { url in
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            req.httpMethod = "HEAD"
+            req.setValue("AgentUsageBar/\(appVersion)", forHTTPHeaderField: "User-Agent")
+            let (_, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { throw UpdateError("Unexpected response from GitHub.") }
+            return (http.statusCode, http.value(forHTTPHeaderField: "Location"))
         }
-        guard let loc = http.value(forHTTPHeaderField: "Location"), let tag = UpdateTag.parseLocation(loc, slug: slug) else {
-            throw UpdateError("GitHub's answer did not name a valid release tag.")
+    }
+
+    /// Reads the latest tag, following at most ONE permanent redirect to the same repo under another account
+    /// (the owner renamed or transferred it). Everything else is refused. Only this check uses the new name:
+    /// git and the release links keep the configured slug and rely on GitHub's own redirect.
+    static func latestTag(slug: String, head: Head) async throws -> String {
+        var current = slug
+        for mayMove in [true, false] {
+            guard UpdateTag.isValidSlug(current), let url = URL(string: "https://github.com/\(current)/releases/latest") else {
+                throw UpdateError("Invalid update repository name.")
+            }
+            let r = try await head(url)
+            guard [301, 302, 303, 307, 308].contains(r.status) else {
+                throw UpdateError(r.status == 404 ? "No releases published yet." : "GitHub answered HTTP \(r.status).")
+            }
+            guard let loc = r.location else { break }
+            if let tag = UpdateTag.parseLocation(loc, slug: current) { return tag }
+            guard mayMove, r.status == 301 || r.status == 308, let new = UpdateTag.movedSlug(loc, slug: current) else { break }
+            current = new
         }
-        return tag
+        throw UpdateError("GitHub's answer did not name a valid release tag.")
     }
 
     // MARK: Prerequisites
@@ -754,6 +786,72 @@ enum Updater {
         ("https://github.com/aishwaryasingh51/agent-usage-bar/login?return_to=/x", nil),
         ("ftp://github.com/aishwaryasingh51/agent-usage-bar/releases/tag/v0.2.2", nil),
     ]
+    /// Location of /releases/latest -> the slug it may be followed to (nil = refused).
+    static let movedCases: [(String, String?)] = [
+        ("https://github.com/newowner/agent-usage-bar/releases/latest", "newowner/agent-usage-bar"),
+        ("https://github.com/newowner/Agent-Usage-Bar/releases/latest", "newowner/Agent-Usage-Bar"),
+        ("https://github.com/newowner/other-repo/releases/latest", nil),
+        ("https://github.com/aishwaryasingh51/agent-usage-bar/releases/latest", nil),
+        ("https://github.com/AishwaryaSingh51/agent-usage-bar/releases/latest", nil),
+        ("https://evil.example/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://github.com.evil.example/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://www.github.com/newowner/agent-usage-bar/releases/latest", nil),
+        ("http://github.com/newowner/agent-usage-bar/releases/latest", nil),
+        ("//github.com/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://user@github.com/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://github.com@evil.example/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://github.com:443/newowner/agent-usage-bar/releases/latest", nil),
+        ("https://github.com/newowner/agent-usage-bar/releases/latest?x=1", nil),
+        ("https://github.com/newowner/agent-usage-bar/releases/latest#x", nil),
+        ("https://github.com/newowner/agent-usage-bar/releases/latest/", nil),
+        ("https://github.com/%2e%2e/agent-usage-bar/releases/latest", nil),
+        ("https://github.com/../agent-usage-bar/releases/latest", nil),
+        ("https://github.com/new%2Fowner/agent-usage-bar/releases/latest", nil),
+        ("https://github.com//agent-usage-bar/releases/latest", nil),
+        ("https://github.com/newowner/agent-usage-bar/releases/tag/v1.0.0", nil),
+        ("/newowner/agent-usage-bar/releases/latest", nil),
+    ]
+    /// Whole check against canned answers: name, (path -> status, Location), expected tag, expected requests.
+    static let latestCases: [(String, [String: (Int, String)], String?, Int)] = {
+        let old = "/aishwaryasingh51/agent-usage-bar/releases/latest", new = "/newowner/agent-usage-bar/releases/latest"
+        let third = "/thirdowner/agent-usage-bar/releases/latest"
+        func to(_ p: String) -> String { "https://github.com" + p }
+        let newTag = to("/newowner/agent-usage-bar/releases/tag/v9.0.0")
+        let oldTag = to("/aishwaryasingh51/agent-usage-bar/releases/tag/v9.0.0")
+        return [
+            ("not moved", [old: (302, oldTag)], "v9.0.0", 1),
+            ("valid move", [old: (301, to(new)), new: (302, newTag)], "v9.0.0", 2),
+            ("temporary redirect is not a move", [old: (302, to(new)), new: (302, newTag)], nil, 1),
+            ("two moves", [old: (301, to(new)), new: (301, to(third)), third: (302, to("/thirdowner/agent-usage-bar/releases/tag/v9.0.0"))], nil, 2),
+            ("loop", [old: (301, to(new)), new: (301, to(old))], nil, 2),
+            ("self redirect", [old: (301, to(old))], nil, 1),
+            ("tag under the old name after a move", [old: (301, to(new)), new: (302, oldTag)], nil, 2),
+            ("relative move", [old: (301, new), new: (302, newTag)], nil, 1),
+            ("moved, no releases", [old: (301, to(new)), new: (404, "")], nil, 2),
+        ]
+    }()
+
+    static func latestSelfTest() -> [String] {
+        final class Count: @unchecked Sendable { var requests = 0; var tag: String? }
+        var f: [String] = []
+        for (name, answers, want, requests) in latestCases {
+            let got = Count(), done = DispatchSemaphore(value: 0)
+            Task.detached {
+                got.tag = try? await latestTag(slug: "aishwaryasingh51/agent-usage-bar") { url in
+                    got.requests += 1
+                    let a = answers[url.path]
+                    return (a?.0 ?? 500, a?.1)
+                }
+                done.signal()
+            }
+            done.wait()
+            if got.tag != want || got.requests != requests {
+                f.append("latest \(name): got \(got.tag ?? "nil") in \(got.requests), want \(want ?? "nil") in \(requests)")
+            }
+        }
+        return f
+    }
+
     static let remoteCases: [(String, String, Bool)] = [
         ("https://github.com/aishwaryasingh51/agent-usage-bar.git", "https://github.com/aishwaryasingh51/agent-usage-bar.git", true),
         ("https://github.com/aishwaryasingh51/agent-usage-bar", "https://github.com/aishwaryasingh51/agent-usage-bar.git", true),
@@ -769,6 +867,7 @@ enum Updater {
         (" M build.sh\n", "https://github.com/a/b.git", "https://github.com/a/b.git", true),
         ("?? notes.txt\n", "https://github.com/a/b.git", "https://github.com/a/b.git", true),
         ("", "https://github.com/c/d.git", "https://github.com/a/b.git", true),
+        ("", "https://github.com/newowner/b.git", "https://github.com/a/b.git", true),
         (" M x\n", "https://github.com/c/d.git", "https://github.com/a/b.git", true),
     ]
     static let slugCases: [(String, Bool)] = [
@@ -823,6 +922,11 @@ enum Updater {
         for (b, d, want) in backupCases where isBackupCopy(bundle: b, backupDir: d) != want { f.append("backup \(b): want \(want)") }
         f += plistReadSelfTest()
         f += symlinkBackupSelfTest()
+        f += latestSelfTest()
+        for (loc, want) in movedCases {
+            let got = UpdateTag.movedSlug(loc, slug: "aishwaryasingh51/agent-usage-bar")
+            if got != want { f.append("moved \(loc): got \(got ?? "nil"), want \(want ?? "nil")") }
+        }
         if friendlyCheckError(URLError(.notConnectedToInternet)) != "Couldn't reach GitHub. Check your connection." { f.append("friendly error: network") }
         if friendlyCheckError(UpdateError("No releases published yet.")) != "Couldn't check: No releases published yet." { f.append("friendly error: other") }
         for (a, b, want) in versionCases where SemVer.isNewer(a, than: b) != want { f.append("semver \(a) > \(b): want \(want)") }
