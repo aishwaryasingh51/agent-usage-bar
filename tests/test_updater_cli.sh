@@ -40,7 +40,7 @@ done
 # --- release build has no test hooks compiled in (and its CLI ignores them)
 # (Short literals such as AUB_SUPPORT_DIR are stored inline by Swift, so only longer ones are greppable;
 # the behavioural check below covers AUB_UPDATE_REPO and --fake-version.)
-for s in AUB_OPEN_CMD AUB_SETTLE_SECONDS update-swap-test; do
+for s in AUB_OPEN_CMD AUB_SETTLE_SECONDS update-swap-test AUB_REMOTE_BASE_DIR AUB_FAKE_ANSWERS_FILE; do
   check "test build contains '$s'" 'strings "$TB" | grep -q -- "$s"'
   check "normal build does not contain '$s'" '! strings "$NB" | grep -q -- "$s"'
 done
@@ -90,6 +90,34 @@ for n in 1 2; do
 done
 check "dry-run: staged app is verified $TAG" '"$S/staging/AgentUsageBar.app/Contents/MacOS/AgentUsageBar" --version | grep -q "${TAG#v}"'
 check "dry-run: checkout remote is the raw configured path" '[ "$(git -C "$S/src" config --get remote.origin.url)" = "$SRC" ]'
+
+# --- the account is renamed: canned check answers and local repositories stand in for GitHub
+R="$W/remotes"; A="$W/answers"; SM="$W/support-move"; CO="$SM/src"
+OLDS=oldowner/agent-usage-bar; NEWS=newowner/agent-usage-bar
+git clone --quiet --bare "$SRC" "$R/$OLDS.git"; git clone --quiet --bare "$SRC" "$R/$NEWS.git"
+tagloc() { echo "https://github.com/$1/releases/tag/$TAG"; }
+moved_answers() { printf '/%s/releases/latest 301 https://github.com/%s/releases/latest\n/%s/releases/latest 302 %s\n' "$OLDS" "$NEWS" "$NEWS" "$(tagloc $NEWS)" >"$A"; rm -f "$A.requests"; }
+dry() { AUB_SUPPORT_DIR="$SM" AUB_REMOTE_BASE_DIR="$R" AUB_FAKE_ANSWERS_FILE="$A" AUB_UPDATE_REPO="$1" "$TB" --update-dry-run 2>&1; }
+pinned() { /usr/libexec/PlistBuddy -c 'Print :AUBUpdateRepo' "$SM/staging/AgentUsageBar.app/Contents/Info.plist"; }
+origin() { git -C "$CO" config --get remote.origin.url; }
+printf '/%s/releases/latest 302 %s\n' "$OLDS" "$(tagloc $OLDS)" >"$A"
+out="$(dry $OLDS)"
+check "before the move: builds and stays on the old name" 'echo "$out" | grep -q "^RESULT: ok" && [ "$(pinned)" = $OLDS ] && [ "$(origin)" = "$R/$OLDS.git" ]'
+moved_answers
+echo note >"$CO/local.txt"; out="$(dry $OLDS)"
+check "moved, dirty checkout: refused, origin unchanged" 'echo "$out" | grep -q "has local changes" && [ "$(origin)" = "$R/$OLDS.git" ]'
+rm "$CO/local.txt"; git -C "$CO" remote set-url origin "$R/other/agent-usage-bar.git"; out="$(dry $OLDS)"
+check "moved, foreign origin: refused, origin unchanged" 'echo "$out" | grep -q "different repository" && [ "$(origin)" = "$R/other/agent-usage-bar.git" ]'
+git -C "$CO" remote set-url origin "$R/$OLDS.git"; mv "$SM/staging/.aub-staging" "$W/marker"; out="$(dry $OLDS)"
+check "moved, update fails after migrating: origin already new" 'echo "$out" | grep -q "RESULT: FAILED" && [ "$(origin)" = "$R/$NEWS.git" ]'
+mv "$W/marker" "$SM/staging/.aub-staging"; out="$(dry $OLDS)"
+check "moved, retry from the old app succeeds" 'echo "$out" | grep -q "^RESULT: ok"'
+check "moved: new build is pinned to the new name" '[ "$(pinned)" = $NEWS ]'
+check "moved: migration is logged" 'grep -q "moved from $OLDS to $NEWS" "$SM/logs/update.log"'
+printf '/%s/releases/latest 302 %s\n' "$NEWS" "$(tagloc $NEWS)" >"$A"; rm -f "$A.requests"; rm -rf "$R/$OLDS.git"
+out="$(dry $NEWS)"
+check "second update: works on the new name alone" 'echo "$out" | grep -q "^RESULT: ok" && [ "$(pinned)" = $NEWS ] && [ "$(origin)" = "$R/$NEWS.git" ]'
+check "second update: nothing asked of the old name" '[ -s "$A.requests" ] && ! grep -q oldowner "$A.requests"'
 
 # --- a staging dir the updater did not create is never deleted
 S2="$W/support2"; mkdir -p "$S2/staging"; echo keep >"$S2/staging/precious.txt"

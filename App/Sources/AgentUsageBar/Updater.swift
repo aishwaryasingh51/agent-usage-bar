@@ -81,6 +81,12 @@ enum UpdateTag {
     }
 }
 
+/// A release and the slug it was found under. Everything that installs it uses this slug, not the configured one.
+struct Release: Sendable, Equatable {
+    let tag: String
+    let slug: String
+}
+
 enum CheckoutGuard {
     static func normalizeRemote(_ s: String) -> String {
         var r = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,8 +98,10 @@ enum CheckoutGuard {
         normalizeRemote(actual) == normalizeRemote(expected)
     }
     /// Why the managed checkout must not be used (nil = fine to use).
-    static func refusal(porcelain: String, remote: String, expected: String) -> String? {
-        if !remoteMatches(remote, expected) {
+    /// `movedFrom` is the configured (old) URL, passed only when this update confirmed a move; a clean checkout
+    /// still pointing there is accepted so the caller can repoint it to `expected`.
+    static func refusal(porcelain: String, remote: String, expected: String, movedFrom: String? = nil) -> String? {
+        if !remoteMatches(remote, expected) && !(movedFrom.map { remoteMatches(remote, $0) } ?? false) {
             return "The update checkout points at a different repository (\(remote.trimmingCharacters(in: .whitespacesAndNewlines))). Delete \(UpdatePaths.checkout.path) to let the app recreate it."
         }
         if !porcelain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -280,7 +288,7 @@ enum Shell {
 enum Updater {
     static let defaultSlug = "aishwaryasingh51/agent-usage-bar"
     static let selfTestCount = versionCases.count + tagCases.count + locationCases.count + remoteCases.count + refusalCases.count + slugCases.count
-        + backupCases.count + movedCases.count + latestCases.count + 4
+        + backupCases.count + movedCases.count + latestCases.count + migrationCases.count + acceptCases.count + 4
 
     static func arg(_ name: String) -> String? {
         let a = CommandLine.arguments
@@ -301,9 +309,23 @@ enum Updater {
         return defaultSlug
     }
 
-    static func releaseURL(tag: String) -> URL? {
-        guard UpdateTag.isValid(tag) else { return nil }
+    static func releaseURL(tag: String, slug: String) -> URL? {
+        guard UpdateTag.isValid(tag), UpdateTag.isValidSlug(slug) else { return nil }
         return URL(string: "https://github.com/\(slug)/releases/tag/\(tag)")
+    }
+
+    /// The git remote for a slug. Test builds can put local repositories in place of GitHub.
+    static func remoteURL(_ slug: String) -> String {
+        #if AUB_TEST_HOOKS
+        if let base = TestHooks.env("AUB_REMOTE_BASE_DIR") { return "\(base)/\(slug).git" }
+        #endif
+        return "https://github.com/\(slug).git"
+    }
+
+    /// Whether `slug` may be installed by an app configured for `configured`: valid, and the same repository name.
+    static func isAcceptableSlug(_ slug: String, configured: String) -> Bool {
+        UpdateTag.isValidSlug(slug) && UpdateTag.isValidSlug(configured)
+            && slug.split(separator: "/")[1].lowercased() == configured.split(separator: "/")[1].lowercased()
     }
 
     // MARK: Check
@@ -320,10 +342,24 @@ enum Updater {
 
     /// HTTPS HEAD to /releases/latest without following the redirect; the tag is in the Location header.
     /// Deliberately not api.github.com (rate limits).
-    static func fetchLatestTag(slug: String) async throws -> String {
+    static func fetchLatest(slug: String) async throws -> Release {
+        #if AUB_TEST_HOOKS
+        // Canned answers, one "<path> <status> <location>" per line; asked paths are appended to <file>.requests.
+        if let file = TestHooks.env("AUB_FAKE_ANSWERS_FILE") {
+            return try await latestRelease(slug: slug) { url in
+                let asked = (try? String(contentsOfFile: file + ".requests", encoding: .utf8)) ?? ""
+                try (asked + url.path + "\n").write(toFile: file + ".requests", atomically: true, encoding: .utf8)
+                for line in try String(contentsOfFile: file, encoding: .utf8).split(separator: "\n") {
+                    let f = line.split(separator: " ").map(String.init)
+                    if f.count == 3, f[0] == url.path, let status = Int(f[1]) { return (status, f[2]) }
+                }
+                return (500, nil)
+            }
+        }
+        #endif
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        return try await latestTag(slug: slug) { url in
+        return try await latestRelease(slug: slug) { url in
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             req.httpMethod = "HEAD"
             req.setValue("AgentUsageBar/\(appVersion)", forHTTPHeaderField: "User-Agent")
@@ -334,9 +370,9 @@ enum Updater {
     }
 
     /// Reads the latest tag, following at most ONE permanent redirect to the same repo under another account
-    /// (the owner renamed or transferred it). Everything else is refused. Only this check uses the new name:
-    /// git and the release links keep the configured slug and rely on GitHub's own redirect.
-    static func latestTag(slug: String, head: Head) async throws -> String {
+    /// (the owner renamed or transferred it). Everything else is refused. The result carries the slug the tag
+    /// was read under, so the download, the links and the new build all move to it.
+    static func latestRelease(slug: String, head: Head) async throws -> Release {
         var current = slug
         for mayMove in [true, false] {
             guard UpdateTag.isValidSlug(current), let url = URL(string: "https://github.com/\(current)/releases/latest") else {
@@ -347,7 +383,7 @@ enum Updater {
                 throw UpdateError(r.status == 404 ? "No releases published yet." : "GitHub answered HTTP \(r.status).")
             }
             guard let loc = r.location else { break }
-            if let tag = UpdateTag.parseLocation(loc, slug: current) { return tag }
+            if let tag = UpdateTag.parseLocation(loc, slug: current) { return Release(tag: tag, slug: current) }
             guard mayMove, r.status == 301 || r.status == 308, let new = UpdateTag.movedSlug(loc, slug: current) else { break }
             current = new
         }
@@ -437,11 +473,13 @@ enum Updater {
     // MARK: Prepare (checkout + build + verify)
 
     /// Steps 3 and 4 of the design. Returns the verified staged .app. Never touches the installed app.
-    static func prepare(tag: String, source: String?, expectedCommit: String? = nil, progress: @escaping (String) -> Void) throws -> URL {
+    static func prepare(tag: String, slug target: String, source: String?, expectedCommit: String? = nil, progress: @escaping (String) -> Void) throws -> URL {
         guard UpdateTag.isValid(tag) else { throw UpdateError("Refusing unexpected tag name.") }
+        let configured = slug
+        guard isAcceptableSlug(target, configured: configured) else { throw UpdateError("Refusing unexpected update repository name.") }
         guard !runningFromBackup else { throw UpdateError(backupMessage) }
         UpdateLog.rotateIfLarge()
-        UpdateLog.write("=== update to \(tag) (current \(currentVersion), source \(source ?? "github.com/\(slug)")) ===")
+        UpdateLog.write("=== update to \(tag) (current \(currentVersion), source \(source ?? "github.com/\(target)")) ===")
         guard let gitBin = gitPath() else { throw UpdateError(toolsMessage) }
         let fm = FileManager.default
         try? fm.createDirectory(at: UpdatePaths.support, withIntermediateDirectories: true)
@@ -457,8 +495,10 @@ enum Updater {
                 expected = URL(fileURLWithPath: p).standardizedFileURL.path
             }
         } else {
-            expected = "https://github.com/\(slug).git"
+            expected = remoteURL(target)
         }
+        // Set only when the release check confirmed a move: the one other origin an existing checkout may have.
+        let movedFrom = source == nil && target.lowercased() != configured.lowercased() ? remoteURL(configured) : nil
 
         let src = UpdatePaths.checkout
         let env = baseEnv()
@@ -480,7 +520,11 @@ enum Updater {
             _ = git(["checkout", "--quiet", "--", "App/Sources/AgentUsageBar/Version.swift"], tee: false)
             let porcelain = git(["status", "--porcelain"], tee: false)
             guard porcelain.ok else { throw UpdateError("Could not inspect the update checkout.") }
-            if let why = CheckoutGuard.refusal(porcelain: porcelain.output, remote: remote.output, expected: expected) { throw UpdateError(why) }
+            if let why = CheckoutGuard.refusal(porcelain: porcelain.output, remote: remote.output, expected: expected, movedFrom: movedFrom) { throw UpdateError(why) }
+            if !CheckoutGuard.remoteMatches(remote.output, expected) {
+                UpdateLog.write("the project moved from \(configured) to \(target): updating the checkout's origin")
+                guard git(["remote", "set-url", "origin", expected]).ok else { throw UpdateError("Could not point the update checkout at the new address.") }
+            }
             let f = git(["fetch", "--quiet", "--tags", "--force", "origin"], timeout: 300)
             guard f.ok else { throw UpdateError("Could not fetch the source: " + lastLine(f.output)) }
         }
@@ -503,7 +547,7 @@ enum Updater {
         try resetStaging()
         var benv = baseEnv()
         benv["INSTALL_DIR"] = UpdatePaths.staging.path
-        benv["AUB_UPDATE_REPO"] = slug
+        benv["AUB_UPDATE_REPO"] = target
         let b = Shell.run("/bin/bash", ["./build.sh"], cwd: src.path, env: benv, timeout: 600)
         // Whatever build.sh did to the generated Version.swift, leave the checkout clean.
         _ = git(["checkout", "--quiet", "--", "App/Sources/AgentUsageBar/Version.swift"], tee: false)
@@ -601,10 +645,11 @@ enum Updater {
     }
 
     /// The commit that `tag` points at on the remote (peeled for annotated tags), found without downloading anything.
-    static func resolveTagCommit(tag: String, source: String? = nil) throws -> String {
+    static func resolveTagCommit(tag: String, slug target: String, source: String? = nil) throws -> String {
         guard UpdateTag.isValid(tag) else { throw UpdateError("Refusing unexpected tag name.") }
+        guard isAcceptableSlug(target, configured: slug) else { throw UpdateError("Refusing unexpected update repository name.") }
         guard let gitBin = gitPath() else { throw UpdateError(toolsMessage) }
-        let remote = source.map { $0.hasPrefix("https://") ? $0 : ($0 as NSString).expandingTildeInPath } ?? "https://github.com/\(slug).git"
+        let remote = source.map { $0.hasPrefix("https://") ? $0 : ($0 as NSString).expandingTildeInPath } ?? remoteURL(target)
         let r = Shell.run(gitBin, gitOptions + gitProtocolOptions + ["ls-remote", "--", remote, "refs/tags/\(tag)", "refs/tags/\(tag)^{}"],
                           env: baseEnv(), timeout: 60, tee: false)
         guard r.ok else { throw UpdateError("Could not look up \(tag) on GitHub: " + lastLine(r.output)) }
@@ -631,10 +676,10 @@ enum Updater {
     }
 
     /// Whole update: lock, prepare, hand over to the swap helper. On success the lock stays (stale once the app quits).
-    static func perform(tag: String, expectedCommit: String?, progress: @escaping (String) -> Void) throws {
+    static func perform(tag: String, slug: String, expectedCommit: String?, progress: @escaping (String) -> Void) throws {
         try acquireLock()
         do {
-            let staged = try prepare(tag: tag, source: nil, expectedCommit: expectedCommit, progress: progress)
+            let staged = try prepare(tag: tag, slug: slug, source: nil, expectedCommit: expectedCommit, progress: progress)
             progress("Restarting…")
             try launchSwap(staged: staged)
         } catch { releaseLock(); throw error }
@@ -706,13 +751,15 @@ enum Updater {
     static func runCLIIfRequested() {
         let a = CommandLine.arguments
         if a.contains("--update-check") {
-            let out = Box<Result<String, Error>>(.failure(UpdateError("no result")))
+            let out = Box<Result<Release, Error>>(.failure(UpdateError("no result")))
             let sem = DispatchSemaphore(value: 0)
             let s = slug
-            Task.detached { do { out.value = .success(try await fetchLatestTag(slug: s)) } catch { out.value = .failure(error) }; sem.signal() }
+            Task.detached { do { out.value = .success(try await fetchLatest(slug: s)) } catch { out.value = .failure(error) }; sem.signal() }
             sem.wait()
             switch out.value {
-            case .success(let tag):
+            case .success(let release):
+                let tag = release.tag
+                if release.slug != s { print("moved to: \(release.slug)") }
                 let newer = SemVer.isNewer(UpdateTag.version(of: tag) ?? "", than: currentVersion)
                 print("repo: \(s)\ncurrent: \(currentVersion)\nlatest: \(tag)\nnewer: \(newer ? "yes" : "no")")
                 exit(0)
@@ -725,27 +772,29 @@ enum Updater {
             catch { print("error: \(error)"); exit(1) }
         }
         if a.contains("--update-dry-run") {
-            let tag: String
-            if let t = arg("--update-tag") { tag = t }
-            else {
-                let out = Box<String?>(nil)
+            let source = TestHooks.arg("--update-source")
+            var tag = arg("--update-tag"), target = slug
+            // As in the app, the check decides which slug to install from (an explicit test source skips it).
+            if source == nil || tag == nil {
+                let out = Box<Release?>(nil)
                 let sem = DispatchSemaphore(value: 0)
                 let s = slug
-                Task.detached { out.value = try? await fetchLatestTag(slug: s); sem.signal() }
+                Task.detached { out.value = try? await fetchLatest(slug: s); sem.signal() }
                 sem.wait()
-                guard let t = out.value else { print("error: could not determine the latest tag"); exit(1) }
-                tag = t
+                guard let release = out.value else { print("error: could not determine the latest tag"); exit(1) }
+                tag = tag ?? release.tag
+                target = release.slug
             }
+            guard let tag else { exit(1) }
             do { try acquireLock() } catch {
                 print("RESULT: FAILED \(error)")
                 print("log: \(UpdatePaths.logFile.path)")
                 exit(1)
             }
             do {
-                let source = TestHooks.arg("--update-source")
-                let commit = try resolveTagCommit(tag: tag, source: source)
+                let commit = try resolveTagCommit(tag: tag, slug: target, source: source)
                 print("tag \(tag) = \(commit.prefix(7))")
-                let staged = try prepare(tag: tag, source: source, expectedCommit: commit) { print("stage: \($0)"); fflush(stdout) }
+                let staged = try prepare(tag: tag, slug: target, source: source, expectedCommit: commit) { print("stage: \($0)"); fflush(stdout) }
                 print("RESULT: ok tag=\(tag) staged=\(staged.path) version=verified selftest=passed")
                 print("log: \(UpdatePaths.logFile.path)")
                 releaseLock(); exit(0)
@@ -812,15 +861,15 @@ enum Updater {
         ("/newowner/agent-usage-bar/releases/latest", nil),
     ]
     /// Whole check against canned answers: name, (path -> status, Location), expected tag, expected requests.
-    static let latestCases: [(String, [String: (Int, String)], String?, Int)] = {
+    static let latestCases: [(String, [String: (Int, String)], String?, Int)] = {   // expected: "slug tag"
         let old = "/aishwaryasingh51/agent-usage-bar/releases/latest", new = "/newowner/agent-usage-bar/releases/latest"
         let third = "/thirdowner/agent-usage-bar/releases/latest"
         func to(_ p: String) -> String { "https://github.com" + p }
         let newTag = to("/newowner/agent-usage-bar/releases/tag/v9.0.0")
         let oldTag = to("/aishwaryasingh51/agent-usage-bar/releases/tag/v9.0.0")
         return [
-            ("not moved", [old: (302, oldTag)], "v9.0.0", 1),
-            ("valid move", [old: (301, to(new)), new: (302, newTag)], "v9.0.0", 2),
+            ("not moved", [old: (302, oldTag)], "aishwaryasingh51/agent-usage-bar v9.0.0", 1),
+            ("valid move", [old: (301, to(new)), new: (302, newTag)], "newowner/agent-usage-bar v9.0.0", 2),
             ("temporary redirect is not a move", [old: (302, to(new)), new: (302, newTag)], nil, 1),
             ("two moves", [old: (301, to(new)), new: (301, to(third)), third: (302, to("/thirdowner/agent-usage-bar/releases/tag/v9.0.0"))], nil, 2),
             ("loop", [old: (301, to(new)), new: (301, to(old))], nil, 2),
@@ -837,11 +886,12 @@ enum Updater {
         for (name, answers, want, requests) in latestCases {
             let got = Count(), done = DispatchSemaphore(value: 0)
             Task.detached {
-                got.tag = try? await latestTag(slug: "aishwaryasingh51/agent-usage-bar") { url in
+                let release = try? await latestRelease(slug: "aishwaryasingh51/agent-usage-bar") { url in
                     got.requests += 1
                     let a = answers[url.path]
                     return (a?.0 ?? 500, a?.1)
                 }
+                got.tag = release.map { "\($0.slug) \($0.tag)" }
                 done.signal()
             }
             done.wait()
@@ -870,6 +920,26 @@ enum Updater {
         ("", "https://github.com/newowner/b.git", "https://github.com/a/b.git", true),
         (" M x\n", "https://github.com/c/d.git", "https://github.com/a/b.git", true),
     ]
+    /// porcelain, origin, expected, movedFrom (the old URL after a confirmed move), refused.
+    static let migrationCases: [(String, String, String, String?, Bool)] = {
+        let old = "https://github.com/oldowner/b.git", new = "https://github.com/newowner/b.git", other = "https://github.com/other/b.git"
+        return [
+            ("", old, new, old, false),                      // migrate
+            ("", new, new, old, false),                      // retry after a failed update
+            ("", new, new, nil, false),                      // the next update, on the new name only
+            ("", old, new, nil, true),                       // no confirmed move
+            ("", other, new, old, true),                     // some other origin
+            ("", new, old, nil, true),                       // moved checkout, but the check no longer says moved
+            (" M build.sh\n", old, new, old, true),          // dirty
+            ("", "git@github.com:oldowner/b.git", new, old, true),
+        ]
+    }()
+    /// slug to install, configured slug, accepted.
+    static let acceptCases: [(String, String, Bool)] = [
+        ("newowner/b", "oldowner/b", true), ("oldowner/B", "oldowner/b", true), ("newowner/c", "oldowner/b", false),
+        ("../b", "oldowner/b", false), ("newowner", "oldowner/b", false), ("new owner/b", "oldowner/b", false),
+    ]
+
     static let slugCases: [(String, Bool)] = [
         ("aishwaryasingh51/agent-usage-bar", true), ("a/b", true), ("a-b_c.d/e", true),
         ("a", false), ("a/b/c", false), ("/b", false), ("a/", false), ("../x", false), ("a/..", false), ("a b/c", false), ("a/b;rm", false),
@@ -923,6 +993,10 @@ enum Updater {
         f += plistReadSelfTest()
         f += symlinkBackupSelfTest()
         f += latestSelfTest()
+        for (p, r, e, from, refuse) in migrationCases where (CheckoutGuard.refusal(porcelain: p, remote: r, expected: e, movedFrom: from) != nil) != refuse {
+            f.append("migration origin=\(r) expected=\(e) from=\(from ?? "none"): want refuse=\(refuse)")
+        }
+        for (a, b, want) in acceptCases where isAcceptableSlug(a, configured: b) != want { f.append("accept \(a) for \(b): want \(want)") }
         for (loc, want) in movedCases {
             let got = UpdateTag.movedSlug(loc, slug: "aishwaryasingh51/agent-usage-bar")
             if got != want { f.append("moved \(loc): got \(got ?? "nil"), want \(want ?? "nil")") }

@@ -7,6 +7,9 @@ import AppKit
 final class UpdateManager: ObservableObject {
     /// Newer release tag (vX.Y.Z), when there is one.
     @Published private(set) var latest: String?
+    /// The slug `latest` was found under; differs from the configured one after the project moved.
+    private var latestSlug: String?
+    private var updateSlug: String { latestSlug ?? Updater.slug }
     /// Stage text while an update is being prepared.
     @Published private(set) var busy: String?
     @Published private(set) var failure: String?
@@ -32,7 +35,7 @@ final class UpdateManager: ObservableObject {
         if let f = fakeLatest, SemVer.isNewer(UpdateTag.version(of: f) ?? "", than: current) { latest = f }
     }
 
-    func releaseURL(_ tag: String) -> URL { Updater.releaseURL(tag: tag) ?? URL(string: "https://github.com/\(Updater.slug)/releases")! }
+    func releaseURL(_ tag: String) -> URL { Updater.releaseURL(tag: tag, slug: updateSlug) ?? URL(string: "https://github.com/\(updateSlug)/releases")! }
 
     // MARK: Checking
 
@@ -62,8 +65,8 @@ final class UpdateManager: ObservableObject {
         let slug = Updater.slug
         Task {
             do {
-                let tag = try await Updater.fetchLatestTag(slug: slug)
-                apply(tag)
+                let release = try await Updater.fetchLatest(slug: slug)
+                apply(release)
             } catch {
                 checking = false
                 UpdateLog.write("update check failed: \(error)")
@@ -72,13 +75,15 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    private func apply(_ tag: String) {
+    private func apply(_ release: Release) {
+        let tag = release.tag
         checking = false
         if let v = UpdateTag.version(of: tag), SemVer.isNewer(v, than: current) {
+            latestSlug = release.slug
             latest = tag; status = nil; failure = nil
             refreshPrereq()
         } else {
-            latest = nil; status = "Up to date"
+            latest = nil; latestSlug = nil; status = "Up to date"
         }
     }
 
@@ -94,13 +99,14 @@ final class UpdateManager: ObservableObject {
     func requestUpdate() {
         guard let tag = latest, busy == nil, prereqProblem == nil else { return }
         busy = "Looking up \(tag)…"; failure = nil
+        let slug = updateSlug
         // Find out which exact commit the tag points at, so the confirmation can show it.
         Task.detached {
             do {
-                let commit = try Updater.resolveTagCommit(tag: tag)
+                let commit = try Updater.resolveTagCommit(tag: tag, slug: slug)
                 await MainActor.run {
                     self.busy = nil
-                    self.confirmAndStart(tag, commit: commit)
+                    self.confirmAndStart(tag, slug: slug, commit: commit)
                 }
             } catch {
                 UpdateLog.write("tag lookup failed: \(error)")
@@ -112,12 +118,12 @@ final class UpdateManager: ObservableObject {
         }
     }
 
-    private func confirmAndStart(_ tag: String, commit: String) {
+    private func confirmAndStart(_ tag: String, slug: String, commit: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Update Agent Usage Bar to \(tag)?"
         alert.informativeText = """
-            This will download version \(tag) (commit \(commit.prefix(7))) from github.com/\(Updater.slug), \
+            This will download version \(tag) (commit \(commit.prefix(7))) from github.com/\(slug)\(slug == Updater.slug ? "" : " (the project moved there from \(Updater.slug))"), \
             run its build script with your permissions on this Mac (a few minutes), and then restart the app.
 
             Only continue if you trust that repository. Your current version is kept as a backup in \
@@ -126,14 +132,14 @@ final class UpdateManager: ObservableObject {
         alert.addButton(withTitle: "Update and Restart")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        startUpdate(tag, commit: commit)
+        startUpdate(tag, slug: slug, commit: commit)
     }
 
-    private func startUpdate(_ tag: String, commit: String) {
+    private func startUpdate(_ tag: String, slug: String, commit: String) {
         busy = "Preparing…"; failure = nil
         Task.detached {
             do {
-                try Updater.perform(tag: tag, expectedCommit: commit) { stage in
+                try Updater.perform(tag: tag, slug: slug, expectedCommit: commit) { stage in
                     Task { @MainActor in self.busy = stage }
                 }
                 await MainActor.run { NSApp.terminate(nil) }
