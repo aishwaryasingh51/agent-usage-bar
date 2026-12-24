@@ -286,7 +286,7 @@ enum Shell {
 // MARK: - Engine
 
 enum Updater {
-    static let defaultSlug = "aishwaryasingh51/agent-usage-bar"
+    static let defaultSlug = "ohmygodjim/agent-usage-bar"
     static let selfTestCount = versionCases.count + tagCases.count + locationCases.count + remoteCases.count + refusalCases.count + slugCases.count
         + backupCases.count + movedCases.count + latestCases.count + migrationCases.count + acceptCases.count + 4
 
@@ -862,14 +862,14 @@ enum Updater {
     ]
     /// Whole check against canned answers: name, (path -> status, Location), expected tag, expected requests.
     static let latestCases: [(String, [String: (Int, String)], String?, Int)] = {   // expected: "slug tag"
-        let old = "/aishwaryasingh51/agent-usage-bar/releases/latest", new = "/newowner/agent-usage-bar/releases/latest"
+        let old = "/aishwaryasingh51/agent-usage-bar/releases/latest", new = "/ohmygodjim/agent-usage-bar/releases/latest"
         let third = "/thirdowner/agent-usage-bar/releases/latest"
         func to(_ p: String) -> String { "https://github.com" + p }
-        let newTag = to("/newowner/agent-usage-bar/releases/tag/v9.0.0")
+        let newTag = to("/ohmygodjim/agent-usage-bar/releases/tag/v9.0.0")
         let oldTag = to("/aishwaryasingh51/agent-usage-bar/releases/tag/v9.0.0")
         return [
             ("not moved", [old: (302, oldTag)], "aishwaryasingh51/agent-usage-bar v9.0.0", 1),
-            ("valid move", [old: (301, to(new)), new: (302, newTag)], "newowner/agent-usage-bar v9.0.0", 2),
+            ("account rename: an app set to the old name follows it", [old: (301, to(new)), new: (302, newTag)], "ohmygodjim/agent-usage-bar v9.0.0", 2),
             ("temporary redirect is not a move", [old: (302, to(new)), new: (302, newTag)], nil, 1),
             ("two moves", [old: (301, to(new)), new: (301, to(third)), third: (302, to("/thirdowner/agent-usage-bar/releases/tag/v9.0.0"))], nil, 2),
             ("loop", [old: (301, to(new)), new: (301, to(old))], nil, 2),

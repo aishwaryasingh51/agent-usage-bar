@@ -16,7 +16,7 @@
   <a href="#build-and-install">Install</a> ·
   <a href="#updating">Updating</a> ·
   <a href="#supported-agents">Supported agents</a> ·
-  <a href="https://github.com/aishwaryasingh51/agent-usage-bar/releases/latest">Latest release</a> ·
+  <a href="https://github.com/ohmygodjim/agent-usage-bar/releases/latest">Latest release</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 

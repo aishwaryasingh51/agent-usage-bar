@@ -45,7 +45,7 @@ for s in AUB_OPEN_CMD AUB_SETTLE_SECONDS update-swap-test AUB_REMOTE_BASE_DIR AU
   check "normal build does not contain '$s'" '! strings "$NB" | grep -q -- "$s"'
 done
 out="$(AUB_UPDATE_REPO=evil/repo "$NB" --update-check --fake-version 0.0.1 2>&1)"
-check "normal build ignores AUB_UPDATE_REPO and --fake-version" 'echo "$out" | grep -q "repo: aishwaryasingh51/agent-usage-bar" && ! echo "$out" | grep -q "current: 0.0.1"'
+check "normal build ignores AUB_UPDATE_REPO and --fake-version" 'echo "$out" | grep -q "repo: ohmygodjim/agent-usage-bar" && ! echo "$out" | grep -q "current: 0.0.1"'
 
 # --- update check against the real repo (network)
 out="$("$TB" --update-check 2>&1)"; echo "$out" | sed 's/^/     /'
@@ -93,7 +93,8 @@ check "dry-run: checkout remote is the raw configured path" '[ "$(git -C "$S/src
 
 # --- the account is renamed: canned check answers and local repositories stand in for GitHub
 R="$W/remotes"; A="$W/answers"; SM="$W/support-move"; CO="$SM/src"
-OLDS=oldowner/agent-usage-bar; NEWS=newowner/agent-usage-bar
+# A 0.3.4-style app still set to the old account name, following the rename.
+OLDS=aishwaryasingh51/agent-usage-bar; NEWS=ohmygodjim/agent-usage-bar
 git clone --quiet --bare "$SRC" "$R/$OLDS.git"; git clone --quiet --bare "$SRC" "$R/$NEWS.git"
 tagloc() { echo "https://github.com/$1/releases/tag/$TAG"; }
 moved_answers() { printf '/%s/releases/latest 301 https://github.com/%s/releases/latest\n/%s/releases/latest 302 %s\n' "$OLDS" "$NEWS" "$NEWS" "$(tagloc $NEWS)" >"$A"; rm -f "$A.requests"; }
@@ -117,7 +118,7 @@ check "moved: migration is logged" 'grep -q "moved from $OLDS to $NEWS" "$SM/log
 printf '/%s/releases/latest 302 %s\n' "$NEWS" "$(tagloc $NEWS)" >"$A"; rm -f "$A.requests"; rm -rf "$R/$OLDS.git"
 out="$(dry $NEWS)"
 check "second update: works on the new name alone" 'echo "$out" | grep -q "^RESULT: ok" && [ "$(pinned)" = $NEWS ] && [ "$(origin)" = "$R/$NEWS.git" ]'
-check "second update: nothing asked of the old name" '[ -s "$A.requests" ] && ! grep -q oldowner "$A.requests"'
+check "second update: nothing asked of the old name" '[ -s "$A.requests" ] && ! grep -q aishwaryasingh51 "$A.requests"'
 
 # --- a staging dir the updater did not create is never deleted
 S2="$W/support2"; mkdir -p "$S2/staging"; echo keep >"$S2/staging/precious.txt"

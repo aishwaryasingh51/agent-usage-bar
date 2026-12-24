@@ -15,7 +15,7 @@ if [ -z "$UPDATE_REPO" ]; then
   UPDATE_REPO="$(printf '%s' "$ORIGIN" | sed -nE 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$#\2#p')"
 fi
 if ! printf '%s' "$UPDATE_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-  UPDATE_REPO="aishwaryasingh51/agent-usage-bar"
+  UPDATE_REPO="ohmygodjim/agent-usage-bar"
 fi
 # AUB_TEST_BUILD=1 compiles in the updater's test hooks (env/flag overrides). Never use it for a real install.
 SWIFT_EXTRA=()
