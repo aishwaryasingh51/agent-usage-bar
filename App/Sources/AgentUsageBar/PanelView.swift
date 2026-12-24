@@ -191,13 +191,15 @@ struct ProviderSection: View {
                 Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 2)
             }
             ForEach(mainWindows, id: \.0.id) { w, pct in
-                LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) })
+                LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) },
+                         prediction: pct.flatMap { store.predictionNote(window: w, percent: $0, now: now) })
             }
             ForEach(provider.panelGroups(now: now), id: \.name) { group in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(group.name).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 2)
                     ForEach(group.windows, id: \.0.id) { w, pct in
-                        LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) })
+                        LimitRow(window: w, percent: pct, now: now, projection: pct.flatMap { store.projection(provider: provider.id, window: w, percent: $0, now: now) },
+                                 prediction: pct.flatMap { store.predictionNote(window: w, percent: $0, now: now) })
                     }
                 }
             }
@@ -252,6 +254,8 @@ struct LimitRow: View {
     let now: Date
     /// Weekly pace, when this bar has one; drawn inside the meter and on the reset row (no extra height).
     var projection: Projection.Result?
+    /// Shown in the pace's place while the week is too young to predict.
+    var prediction: String?
 
     var body: some View {
         let alarming = (percent ?? 0) >= 0.9
@@ -274,10 +278,13 @@ struct LimitRow: View {
                 HStack {
                     Text("Resets in " + Fmt.duration(r.timeIntervalSince(now)))
                         .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).fixedSize()
                     Spacer()
                     if let pr = projection {
                         Text(Projection.label(pr, now: now)).font(.caption)
                             .foregroundStyle(pr.over ? Color.orange : Color.secondary)
+                    } else if let prediction {
+                        Text(prediction).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
             } else if window.isGrouped, (window.resetsAt ?? "").isEmpty, percent == 0 {

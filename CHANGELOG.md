@@ -3,6 +3,11 @@
 All notable changes to Agent Usage Bar are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.6] - 2026-12-24
+
+### Added
+- Early in a new week, weekly bars now say when the pace prediction will appear (for example, "Prediction from 09:31") instead of leaving the space empty.
+
 ## [0.3.5] - 2026-12-24
 
 ### Changed
@@ -140,6 +145,7 @@ First public release.
 - Demo mode with synthetic data.
 - MIT licence, Omarchy credit and a trademarks note.
 
+[0.3.6]: https://github.com/ohmygodjim/agent-usage-bar/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/ohmygodjim/agent-usage-bar/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/ohmygodjim/agent-usage-bar/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/ohmygodjim/agent-usage-bar/compare/v0.3.2...v0.3.3

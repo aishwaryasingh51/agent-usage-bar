@@ -38,7 +38,7 @@
 ## What's new in 0.3.1
 
 - **In-panel Settings.** Click the gear button in the popover header (or press ⌘,) to toggle individual usage bars on or off — hiding a bar hides it from the popover, switcher, and menu bar, and hiding all bars for an agent hides that agent cleanly. **Launch at login** and **Check for updates** now live under **General** in Settings, keeping the main tab focused on usage.
-- **Projected weekly pace.** Weekly meters show a translucent pace continuation and tick (*On pace for ~83%*) or a warm amber warning (*Runs out ~Sun 11:37*) beside the reset countdown, blending week-to-date pace with the last 48 hours of a local sample log (`~/Library/Application Support/AgentUsageBar/history.json`, never used in demo mode). Toggleable in Settings.
+- **Projected weekly pace.** Weekly meters show a translucent pace continuation and tick (*On pace for ~83%*) or a warm amber warning (*Runs out ~Sun 11:37*) beside the reset countdown (in the first 12 hours of a week, a note says when the prediction starts), blending week-to-date pace with the last 48 hours of a local sample log (`~/Library/Application Support/AgentUsageBar/history.json`, never used in demo mode). Toggleable in Settings.
 - **Updater, CLI, and pool hardening.** `--help` and `-h` print usage without launching the GUI; the self-updater resolves symlinks on the installed bundle and backup folder, handles dangling helper symlinks, and reads staged `Info.plist` files uncached; the Antigravity collector preserves distinct non-Gemini pool names and unifies bucket classification.
 
 <p align="center">

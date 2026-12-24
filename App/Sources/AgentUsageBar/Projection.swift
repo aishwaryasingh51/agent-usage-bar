@@ -43,6 +43,10 @@ enum Projection {
 
     static let maxRecentWeight = 0.35
     static let week: TimeInterval = 7 * 86400
+    /// Gates shared by `compute` and `startsAt`, so the "Prediction from" note can't drift from them.
+    static let quietPeriod: TimeInterval = 12 * 3600
+    static let minPercent = 0.03
+    static let maxPercent = 1.0
 
     static var fileURL: URL { UpdatePaths.support.appendingPathComponent("history.json") }
 
@@ -61,7 +65,7 @@ enum Projection {
     static func compute(percent p: Double, reset: Date, now: Date, samples: [UsageSample]) -> Result? {
         let elapsed = now.timeIntervalSince(reset.addingTimeInterval(-week))
         let left = reset.timeIntervalSince(now)
-        guard elapsed >= 12 * 3600, left >= 2 * 3600, p >= 0.03, p < 1.0 else { return nil }
+        guard elapsed >= quietPeriod, left >= 2 * 3600, p >= minPercent, p < maxPercent else { return nil }
         let rWeek = p / elapsed
         // Recent slope over the last 48h of real samples, ending at the current reading.
         let t = now.timeIntervalSince1970
@@ -94,6 +98,23 @@ enum Projection {
         return "Runs out ~" + f.string(from: runOut)
     }
 
+    /// When a prediction will first appear, if only the quiet period is holding it back.
+    static func startsAt(percent p: Double, reset: Date, now: Date) -> Date? {
+        let start = reset.addingTimeInterval(-week + quietPeriod)
+        guard start > now, p >= minPercent, p < maxPercent else { return nil }
+        return start
+    }
+
+    /// The minute is rounded up, so the note never names a time before the prediction appears.
+    static func startsText(_ start: Date, now: Date, calendar: Calendar = .current) -> String {
+        let t = Date(timeIntervalSince1970: (start.timeIntervalSince1970 / 60).rounded(.up) * 60)
+        let f = DateFormatter()
+        f.calendar = calendar; f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = calendar.isDate(t, inSameDayAs: now) ? "HH:mm" : "EEE HH:mm"
+        return "Prediction from " + f.string(from: t)
+    }
+
     static func label(_ r: Result, now: Date) -> String {
         if !r.over { return "On pace for ~\(Int((min(1, r.projected) * 100).rounded()))%" }
         return r.runOut.map { runOutText($0, now: now) } ?? "Runs out before reset"
@@ -117,7 +138,7 @@ enum Projection {
 
     // MARK: Selftests
 
-    static let selfTestCount = 33
+    static let selfTestCount = 41
 
     static func selfTest() -> [String] {
         var fails: [String] = []
@@ -164,6 +185,21 @@ enum Projection {
         check(runOutText(thu, now: thu.addingTimeInterval(-6 * H), calendar: utc) == "Runs out in ~6h", "run-out < 24h shows hours")
         check(runOutText(thu, now: thu.addingTimeInterval(-30 * 60), calendar: utc) == "Runs out in ~30m", "run-out < 1h shows minutes")
         check(runOutText(thu, now: thu.addingTimeInterval(-3580), calendar: utc) == "Runs out in ~1h", "run-out at 59m40s shows ~1h, not ~60m")
+
+        // "Prediction from" note
+        let iso = ISO8601DateFormatter()
+        func at(_ s: String) -> Date { iso.date(from: s)! }
+        let wkReset = at("2026-12-30T21:30:53Z"), early = at("2026-12-24T00:40:00Z")
+        let start = startsAt(percent: 0.24, reset: wkReset, now: early)
+        check(start == at("2026-12-24T09:30:53Z"), "prediction starts 12h into the week")
+        check(start.map { startsText($0, now: early, calendar: utc) } == "Prediction from 09:31", "same day shows time, minute rounded up")
+        check(start.map { startsText($0, now: at("2026-12-23T23:00:00Z"), calendar: utc) } == "Prediction from Thu 09:31", "another day adds the weekday")
+        let then = at("2026-12-24T09:30:53Z")
+        check(startsAt(percent: 0.24, reset: wkReset, now: then) == nil && compute(percent: 0.24, reset: wkReset, now: then, samples: []) != nil, "note gone once the prediction appears")
+        check(startsAt(percent: 0.02, reset: wkReset, now: early) == nil, "no note under 3%")
+        check(startsAt(percent: 1.0, reset: wkReset, now: early) == nil, "no note at 100%")
+        check(startsText(at("2026-12-24T23:59:30Z"), now: early, calendar: utc) == "Prediction from Fri 00:00", "rounding past midnight counts as the next day")
+        check(startsText(at("2026-12-24T09:31:00Z"), now: early, calendar: utc) == "Prediction from 09:31", "whole minute is not rounded up")
 
         // History: jitter, reset, throttle, cap
         var log = WindowLog(); let R = 1_900_000_000.0

@@ -177,6 +177,13 @@ final class Store: ObservableObject {
         return Projection.compute(percent: percent, reset: r, now: now, samples: samples)
     }
 
+    /// "Prediction from …" for a weekly bar still in its quiet period, else nil.
+    func predictionNote(window w: LimitWindow, percent: Double, now: Date) -> String? {
+        guard showProjection, Projection.applies(w), let r = w.resetDate,
+              let start = Projection.startsAt(percent: percent, reset: r, now: now) else { return nil }
+        return Projection.startsText(start, now: now)
+    }
+
     /// Snapshot aid only (`AGENT_USAGE_SNAPSHOT_STALE=1` with --demo): fakes the stale states so they can be rendered.
     func applyStaleDemo() {
         let iso = ISO8601DateFormatter()
